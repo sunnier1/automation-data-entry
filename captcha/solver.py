@@ -3,6 +3,7 @@ import time
 import cv2
 import numpy as np
 import random
+
 def solve_captcha(region, debug=False):
     time.sleep(0.25)
     screenshot = pg.screenshot(region=region)
