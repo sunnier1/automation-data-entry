@@ -9,7 +9,7 @@ import random
 from datetime import datetime
 import numpy as np
 
-DELAY = 0.3
+DELAY = 0.9
 MAX_CAPTCHA_RETRY = 5
 SLIDER_OFFSET = 40  # initial guess
 SCALE_X = 1.09
@@ -111,9 +111,9 @@ WARNA_GAGAL_MELAKUKAN_TRANSAKSI = (213, 84, 66)
 TEMPAT_LAHIR_X = 1681
 TEMPAT_LAHIR_Y = 1201
 
-NIB_RED_X =  1880 
-NIB_RED_Y = 632  
-NIB_RED_COLOR = (157, 52, 36)
+NIB_RED_X =  2127
+NIB_RED_Y = 612 
+NIB_RED_COLOR = (191, 116, 47)
 
 # =====================
 # DROPDOWN TANGGAL LAHIR
@@ -336,6 +336,77 @@ def isi_tanggal_lahir(tanggal_lahir):
     print("✅ TANGGAL LAHIR BERHASIL DIISI")
 
     return True
+def hitung_umur(tanggal_lahir):
+    tanggal_lahir = str(tanggal_lahir).strip()
+
+    format_list = [
+        "%d/%m/%Y",
+        "%d-%m-%Y",
+        "%Y-%m-%d",
+        "%d/%m/%y",
+        "%d-%m-%y"
+    ]
+
+    lahir = None
+
+    for fmt in format_list:
+        try:
+            lahir = datetime.strptime(
+                tanggal_lahir,
+                fmt
+            ).date()
+            break
+        except ValueError:
+            continue
+
+    if lahir is None:
+        print(f"❌ Format tanggal tidak dikenali: {tanggal_lahir}")
+        return None
+
+    hari_ini = datetime.now().date()
+
+    umur = hari_ini.year - lahir.year
+
+    if (hari_ini.month, hari_ini.day) < (lahir.month, lahir.day):
+        umur -= 1
+
+    print(
+        f"📅 Tanggal lahir: {lahir.strftime('%d/%m/%Y')}"
+    )
+    print(f"🎂 Umur: {umur} tahun")
+
+    return umur
+def cek_umur_valid(tanggal_lahir):
+
+    umur = hitung_umur(tanggal_lahir)
+
+    # Karena tanggal selalu ada,
+    # ini hanya sebagai pengaman jika parsing gagal.
+    if umur is None:
+        print("❌ Gagal membaca tanggal lahir")
+        return False
+
+    # =========================================
+    # UMUR DI BAWAH 17
+    # =========================================
+    if umur < 17:
+        print(f"🚫 UMUR {umur} TAHUN → DI BAWAH 17")
+        print("⏭️ Data akan dilewati")
+        return False
+
+    # =========================================
+    # UMUR DI ATAS 79
+    # =========================================
+    if umur > 79:
+        print(f"🚫 UMUR {umur} TAHUN → DI ATAS 79")
+        print("⏭️ Data akan dilewati")
+        return False
+
+    # =========================================
+    # UMUR VALID
+    # =========================================
+    print(f"✅ UMUR {umur} TAHUN VALID (17–79)")
+    return True
 def handle_update_data(nik, tempat_lahir, tanggal_lahir):
 
     print("\n==============================")
@@ -415,8 +486,8 @@ def wait_with_timeout(check_func, timeout=10, interval=0.3, label=""):
             return True
 
         if time.time() - start > timeout:
-            print(f"⏱ TIMEOUT: {label}")
-            return False
+            sys.exit(f"⏱ TIMEOUT: {label}")
+            return "TIMEOUT"
 
         time.sleep(interval)
 def emergency_stop_check():
@@ -633,6 +704,17 @@ def handle_popup():
 def cek_pesanan():
     current = pg.pixel(CEK_X, CEK_Y)
     return warna_mirip(current, CEK_COLOR)
+def nib_terdeteksi():
+    current = pg.pixel(NIB_RED_X, NIB_RED_Y)
+    return warna_mirip(current, NIB_RED_COLOR)
+def cek_nib_passed():
+    if nib_terdeteksi():
+        pg.click(1594,286)
+        print("⚠️ NIB merah terdeteksi → skip data ini")
+        pindah_ke_data_berikutnya()
+        return True
+    return False
+    
 def handle_popup_stuck():
     if not popup_stuck():
         return False
@@ -699,6 +781,10 @@ def ambil_data_spreadsheet():
     # =========================
 
     pg.press('left', presses=2, interval=0.1)
+    if not cek_umur_valid(tanggal_lahir):
+
+        # Tandai bahwa data harus dilewati
+        return "SKIP_UMUR"
 
     return {
         "nik": nik,
@@ -780,6 +866,13 @@ def cek_kondisi_setelah_enter():
     Jika UPDATE terdeteksi, fungsi langsung return
     sehingga pengecekan lainnya TIDAK dijalankan.
     """
+    if stuck_page_terdeteksi():
+
+        print("⚠️ STUCK PAGE TERDETEKSI → SKIP DATA")
+
+        handle_stuck_page()
+
+        return "STUCK"
 
     # =========================================
     # 1. UPDATE DATA - PRIORITAS UTAMA
@@ -931,8 +1024,13 @@ while not stop_terdeteksi():
 
     data = ambil_data_spreadsheet()
 
+    if data == "SKIP_UMUR":
+        print("⏭️ Umur > 79 → langsung ambil data berikutnya")
+        pindah_ke_data_berikutnya()
+        continue
+
     if not data:
-        print("❌ Gagal membaca data spreadsheet")
+        print("❌ Gagal mengambil data dari web")
         break
 
     nik = data["nik"]
@@ -986,6 +1084,18 @@ while not stop_terdeteksi():
         pg.press('tab')
         pg.press('enter')
         
+        time.sleep(1.5)
+        time.sleep(DELAY)
+        if nib_terdeteksi():
+            print("⚠️ NIB merah → skip data ini")
+
+            pg.click(1594, 286)
+            time.sleep(0.5)
+
+            pindah_ke_data_berikutnya()
+
+            break
+        
         # =====================
         # POPUP (VERSI LEBIH STABIL)
         # =====================
@@ -994,17 +1104,26 @@ while not stop_terdeteksi():
         time.sleep(1)
         if handle_popup_stuck():    
             pindah_ke_data_berikutnya()
-            print("▶️ Data tidak terdaftar dilewati")
             print("▶️ Spreadsheet sudah pindah ke baris berikutnya")
 
             break
         
         hasil = cek_kondisi_setelah_enter()
+        if cek_login():
+            ulang = True
+            continue
 
 
         # =========================================
         # UPDATE DATA - PRIORITAS UTAMA
         # =========================================
+        if hasil == "STUCK":
+
+            print("⏭️ Stuck page → langsung pindah ke data berikutnya")
+
+            pindah_ke_data_berikutnya()
+
+            break
         if hasil == "UPDATE":
 
             print("⚠️ UPDATE terdeteksi → proses update terlebih dahulu")
@@ -1023,7 +1142,18 @@ while not stop_terdeteksi():
             elif hasil_update == "OK":
 
                 print("✅ Update data selesai → lanjut transaksi")
+                time.sleep(1.5)
+            if nib_terdeteksi():
+                print("⚠️ NIB merah → skip data ini")
 
+                pg.click(2079, 1365)
+                time.sleep(0.5)
+                pg.click(1932, 1249)
+                time.sleep(0.5)
+
+                pindah_ke_data_berikutnya()
+
+                break
 
         # =========================================
         # PELANGGAN TIDAK TERDAFTAR
