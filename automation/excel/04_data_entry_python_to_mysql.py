@@ -16,11 +16,11 @@ from mysql.connector import Error
 # =========================
 
 DB_CONFIG = {
-    "host": "127.0.0.1",
-    "port": 3306,
-    "user": "root",
+    "host": "",
+    "port": ,
+    "user": "",
     "password": "",
-    "database": "nik_database"
+    "database": ""
 }
 
 
