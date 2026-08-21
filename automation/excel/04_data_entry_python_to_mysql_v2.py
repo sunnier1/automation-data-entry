@@ -1,3 +1,12 @@
+# Input dari excel → proses NIK → simpan ke database MySQL
+# Dari excel memulai kolom A (NAMA) → B (NIK) → C (Tempat Lahir) → D (Tanggal Lahir)
+# Versi ke 4.2
+# Versi lebih rapi dari row-updated.py
+# dengan mengutamakan cek_pesanan() dan pernyataan_update()
+# Flow dengan keadaan yang lengkap 
+    # pernyataan_update -> cek_pesanan()
+    # cek_pesanan()
+    # pernyataan_update() -> handle_update_data
 import pyautogui as pg
 import time
 import pyperclip
@@ -55,7 +64,7 @@ def get_db_connection():
 
 DELAY = 0.3
 
-WAIT_AFTER_SUBMIT_NIK = 1.5
+WAIT_AFTER_SUBMIT_NIK = 2.3
 DETECTION_TIMEOUT = 3
 PAGE_TIMEOUT = 10
 CAPTCHA_MANUAL_TIMEOUT = 120
@@ -93,9 +102,9 @@ NIK_BOX_Y = 917
 POPUP_X = 2147
 POPUP_Y = 1253
 
-STOP_X = 2127
-STOP_Y = 719
-STOP_COLOR = (225, 148, 55)
+STOP_X = 2125
+STOP_Y = 711
+STOP_COLOR =  (225, 148, 55)
 
 STUCK_X = 2685
 STUCK_Y = 430
@@ -141,8 +150,10 @@ UPDATE_SELANJUTNYA_COLOR = (98, 122, 46)
 
 GAGAL_MELAKUKAN_TRANSAKSI_X = 2177
 GAGAL_MELAKUKAN_TRANSAKSI_Y = 817
-
+GAGAL_MELAKUKAN_TRANSAKSI_X2 = 2123 
+GAGAL_MELAKUKAN_TRANSAKSI_Y2 = 783
 WARNA_GAGAL_MELAKUKAN_TRANSAKSI = (213, 84, 66)
+WARNA_GAGAL_MELAKUKAN_TRANSAKSI_2 =  (225, 148, 55)
 
 TEMPAT_LAHIR_X = 1681
 TEMPAT_LAHIR_Y = 1201
@@ -280,7 +291,7 @@ def stop_terdeteksi():
 # PELANGGAN TIDAK TERDAFTAR
 # ============================================================
 
-def pelanggan_tidak_terdaftar(timeout=1.5):
+def pelanggan_tidak_terdaftar(timeout=1.8):
 
     print(
         "🔎 Mengecek "
@@ -417,6 +428,14 @@ def gagal_melakukan_transaksi():
         GAGAL_MELAKUKAN_TRANSAKSI_X,
         GAGAL_MELAKUKAN_TRANSAKSI_Y,
         WARNA_GAGAL_MELAKUKAN_TRANSAKSI,
+        10,
+    )
+def gagal_melakukan_transaksi2():
+
+    return pixel_match(
+        GAGAL_MELAKUKAN_TRANSAKSI_X2,
+        GAGAL_MELAKUKAN_TRANSAKSI_Y2,
+        WARNA_GAGAL_MELAKUKAN_TRANSAKSI_2,
         10,
     )
 
@@ -707,7 +726,7 @@ def simpan_data_utama(
         cursor = connection.cursor()
 
         query = """
-            INSERT IGNORE INTO sebangkau_data
+            INSERT IGNORE INTO serumpun_data
             (
                 nama,
                 nik,
@@ -1123,31 +1142,85 @@ def handle_update_data(
 
     time.sleep(0.5)
 
+    # ==========================================
+    # KLIK UPDATE SELANJUTNYA
+    # ==========================================
+
+    print(
+        "🖱 Klik UPDATE SELANJUTNYA"
+    )
+
     pg.click(
         UPDATE_SELANJUTNYA_X,
         UPDATE_SELANJUTNYA_Y,
     )
 
-    time.sleep(1)
+    time.sleep(0.8)
 
-    pg.press("enter")
+    # ==========================================
+    # DETEKSI HALAMAN SETELAH KLIK
+    # ==========================================
 
-    time.sleep(0.5)
-
-    hasil = wait_with_timeout(
-        lambda: update_page_ready(),
-        timeout=10,
-        label="HALAMAN UPDATE",
+    status = deteksi_setelah_klik_update(
+        timeout=5
     )
 
-    if hasil != "SUCCESS":
+    print(
+        f"📌 STATUS SETELAH UPDATE = {status}"
+    )
+
+    # ==========================================
+    # LANGSUNG CEK PESANAN
+    # ==========================================
+
+    if status == "DIRECT_CEK_PESANAN":
 
         print(
-            "❌ Halaman update "
-            "tidak muncul"
+            "🟢 Tidak perlu isi data update"
+        )
+
+        return "DIRECT_CEK_PESANAN"
+
+    # ==========================================
+    # LOGIN
+    # ==========================================
+
+    if status == "LOGIN":
+
+        return "LOGIN"
+
+    # ==========================================
+    # STUCK
+    # ==========================================
+
+    if status == "STUCK":
+
+        return "STUCK"
+
+    # ==========================================
+    # BUKAN HALAMAN UPDATE
+    # ==========================================
+
+    if status != "UPDATE_DATA":
+
+        print(
+            "❌ Halaman update tidak dikenali"
         )
 
         return "SKIP"
+
+    # ==========================================
+    # SEKARANG BARU ISI DATA
+    # ==========================================
+
+    print(
+        "📝 Halaman update membutuhkan "
+        "pengisian data"
+    )
+
+    # ------------------------------------------
+    # TEMPAT LAHIR
+    # ------------------------------------------
 
     pg.click(
         TEMPAT_LAHIR_X,
@@ -1165,13 +1238,25 @@ def handle_update_data(
         f"{tempat_lahir}"
     )
 
+    # ------------------------------------------
+    # TANGGAL LAHIR
+    # ------------------------------------------
+
     if not isi_tanggal_lahir(
         tanggal_lahir
     ):
 
+        print(
+            "❌ Gagal isi tanggal lahir"
+        )
+
         return "SKIP"
 
     time.sleep(0.5)
+
+    # ------------------------------------------
+    # SUBMIT UPDATE
+    # ------------------------------------------
 
     pg.press("tab")
 
@@ -1184,6 +1269,10 @@ def handle_update_data(
     pg.press("enter")
 
     time.sleep(0.8)
+
+    # ------------------------------------------
+    # POPUP UPDATE
+    # ------------------------------------------
 
     hasil = wait_with_timeout(
         lambda: update_popup_ready(),
@@ -1205,11 +1294,97 @@ def handle_update_data(
     time.sleep(0.8)
 
     print(
-        "✅ Update selesai"
+        "✅ Update data selesai"
     )
 
     return "OK"
 
+def deteksi_setelah_klik_update(timeout=5):
+    """
+    Setelah tombol UPDATE_SELANJUTNYA diklik,
+    tentukan apakah:
+    
+    1. langsung masuk CEK_PESANAN
+    2. masuk halaman UPDATE DATA
+    3. belum jelas
+    """
+
+    print(
+        "\n🔎 DETEKSI SETELAH KLIK UPDATE"
+    )
+
+    start = time.time()
+
+    while time.time() - start < timeout:
+
+        emergency_stop_check()
+
+        # ==========================================
+        # PRIORITAS 1
+        # LANGSUNG CEK PESANAN
+        # ==========================================
+
+        if cek_pesanan():
+
+            print(
+                "🟢 Setelah klik UPDATE → "
+                "langsung CEK PESANAN"
+            )
+
+            return "DIRECT_CEK_PESANAN"
+
+        # ==========================================
+        # PRIORITAS 2
+        # HALAMAN UPDATE DATA
+        # ==========================================
+        if pernyataan_update():
+            print("Menuju Halaman Update Data")
+            
+            pg.press("enter")
+            
+            time.sleep(0.8)
+
+        if update_page_ready():
+
+            print(
+                "🟡 Setelah klik UPDATE → "
+                "HALAMAN UPDATE DATA"
+            )
+
+            return "UPDATE_DATA"
+
+        # ==========================================
+        # LOGIN
+        # ==========================================
+
+        if cek_login():
+
+            print(
+                "🔐 Login terdeteksi"
+            )
+
+            return "LOGIN"
+
+        # ==========================================
+        # STUCK
+        # ==========================================
+
+        if stuck_page_terdeteksi():
+
+            print(
+                "⚠️ STUCK terdeteksi"
+            )
+
+            return "STUCK"
+
+        time.sleep(0.15)
+
+    print(
+        "⏱ Timeout deteksi setelah "
+        "klik UPDATE"
+    )
+
+    return "UNKNOWN"
 
 # =====================
 # CAPTCHA STATUS CHECK (VERY IMPORTANT)
@@ -1263,6 +1438,12 @@ def solve_captcha_with_retry():
         samples = []
         SAMPLE_COUNT = 4
         if gagal_melakukan_transaksi():
+            print("⚠️ Gagal melakukan transaksi → skip")
+            time.sleep(0.5)
+            pg.press('enter')
+            time.sleep(DELAY)
+            break
+        if gagal_melakukan_transaksi2():
             print("⚠️ Gagal melakukan transaksi → skip")
             time.sleep(0.5)
             pg.press('enter')
@@ -1368,18 +1549,32 @@ def deteksi_halaman_setelah_nik(
         # 2. NIB
         # --------------------------------
 
+        if nib_terdeteksi():
+
+            return "NIB"
+        # --------------------------------
+        # 2. NIB
+        # --------------------------------
+
         if popup_muncul():
             print("📢 POPUP TERDETEKSI")
 
             handle_popup()
             time.sleep(0.5)
-        # --------------------------------
-        # 2. NIB
-        # --------------------------------
+        
+        if cek_data_meninggal():
+            print(
+                "⚠️ NIK meninggal"
+            )
 
-        if nib_terdeteksi():
+            pg.click(
+                TUTUP_MENINGGAL_X,
+                TUTUP_MENINGGAL_Y,
+            )
 
-            return "NIB"
+            time.sleep(0.5)
+
+            return "MENINGGAL"
 
         # --------------------------------
         # 3. UPDATE
@@ -1501,6 +1696,16 @@ def proses_cek_pesanan(
     # --------------------------------
 
     if gagal_melakukan_transaksi():
+
+        print(
+            "⚠️ Gagal melakukan transaksi"
+        )
+
+        pg.press("enter")
+        time.sleep(0.5)
+
+        return "GAGAL_TRANSAKSI"
+    if gagal_melakukan_transaksi2():
 
         print(
             "⚠️ Gagal melakukan transaksi"
@@ -1664,8 +1869,7 @@ def pindah_ke_data_berikutnya():
     )
 
     pg.click(
-        919,
-        64,
+         871, 62
     )
 
     time.sleep(0.7)
@@ -1765,10 +1969,7 @@ def handle_status_setelah_nik(
             "⚠️ NIB merah"
         )
 
-        pg.click(
-            TUTUP_MENINGGAL_X,
-            TUTUP_MENINGGAL_Y,
-        )
+        pg.click(1594, 286)
 
         time.sleep(0.5)
 
@@ -1819,31 +2020,74 @@ def handle_status_setelah_nik(
             tanggal_lahir,
         )
 
-        if hasil != "OK":
-
-            print(
-                "❌ Update gagal"
-            )
-
-            return "NEXT"
-
         print(
-            "✅ Update selesai"
+            f"📌 HASIL HANDLE UPDATE = {hasil}"
         )
 
-        # Setelah update selesai,
-        # langsung proses CEK PESANAN.
+        # ==========================================
+        # UPDATE DATA BENAR-BENAR DIISI
+        # ==========================================
 
-        hasil_pesanan = (
-            proses_cek_pesanan(
+        if hasil == "OK":
+
+            print(
+                "✅ Update data selesai"
+            )
+
+            return proses_cek_pesanan(
                 nama,
                 nik,
                 tempat_lahir,
                 tanggal_lahir,
             )
-        )
 
-        return hasil_pesanan
+        # ==========================================
+        # SETELAH KLIK UPDATE LANGSUNG CEK PESANAN
+        # ==========================================
+
+        if hasil == "DIRECT_CEK_PESANAN":
+
+            print(
+                "🟢 UPDATE tidak membutuhkan "
+                "pengisian data"
+            )
+
+            return proses_cek_pesanan(
+                nama,
+                nik,
+                tempat_lahir,
+                tanggal_lahir,
+            )
+
+        # ==========================================
+        # LOGIN
+        # ==========================================
+
+        if hasil == "LOGIN":
+
+            return "LOGIN"
+
+        # ==========================================
+        # STUCK
+        # ==========================================
+
+        if hasil == "STUCK":
+
+            handle_stuck_page()
+
+            return "RETRY"
+
+        # ==========================================
+        # GAGAL
+        # ==========================================
+
+        print(
+            "❌ Update gagal / status tidak dikenal"
+        )
+        pg.press("esc")
+
+        return "NEXT"
+
 
 
     # ========================================================
@@ -1929,13 +2173,6 @@ def proses_satu_data(data):
 
         emergency_stop_check()
 
-        if stop_terdeteksi():
-
-            print(
-                "🛑 STOP signal"
-            )
-
-            return "STOP"
 
         retry_count += 1
 
@@ -1952,9 +2189,16 @@ def proses_satu_data(data):
         pg.click(
             2319,
             697,
-        )
+        ) # KLIK CATAT PENJUALAN
 
         time.sleep(0.2)
+        if stop_terdeteksi():
+
+            print(
+                "🛑 STOP signal"
+            )
+
+            return "STOP"
 
         # --------------------------------
         # SUBMIT NIK
