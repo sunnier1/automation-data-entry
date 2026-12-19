@@ -1,0 +1,2451 @@
+import pyautogui as pg
+import time
+import pyperclip
+from solver import solve_captcha
+import winsound
+import keyboard
+import numpy as np
+import sys
+import random
+from datetime import datetime
+import mysql.connector
+from mysql.connector import Error
+
+USER_NOTE = "#####"
+DELAY = 0.3
+MAX_CAPTCHA_RETRY = 5
+SLIDER_OFFSET = 40  # initial guess
+SCALE_X = 1.09
+LEARNING_RATE = 0.35
+# ============================================================
+# KONFIGURASI
+# ============================================================
+
+DELAY = 0.3
+
+WAIT_AFTER_SUBMIT_NIK = 2.3
+PAGE_TIMEOUT = 10
+CAPTCHA_MANUAL_TIMEOUT = 120
+
+MAX_RETRY_PAGE = 2
+DETECTION_TIMEOUT = 10
+DETECTION_INTERVAL = 0.15
+ESCAPE_X = 1520 
+ESCAPE_Y = 487
+# ============================================================
+# DETEKSI STATUS SETELAH SUBMIT NIK
+# ============================================================
+
+def deteksi_halaman_setelah_nik(timeout=10):
+
+    print("\n==============================")
+    print("🔎 DETEKSI STATUS SETELAH NIK")
+    print("==============================")
+
+    start = time.time()
+
+    update_terlihat = False
+
+    while time.time() - start < timeout:
+
+        emergency_stop_check()
+
+        # BARU SAJA DIINPUT
+        if baru_diinput_terdeteksi():
+            print("🟡 NIK TERDETEKSI BARU SAJA DIINPUT")
+            return "BARU_DIINPUT"
+        # 1. TIDAK TERDAFTAR
+        if pixel_match(
+            PELANGGA_TIDAK_TERDAFTAR_X,
+            PELANGGA_TIDAK_TERDAFTAR_Y,
+            PELANGGAN_TIDAK_TERDAFTAR_COLOR,
+            15
+        ):
+            print("🔴 TIDAK TERDAFTAR")
+            pg.click(ESCAPE_X, ESCAPE_Y)
+            return "TIDAK_TERDAFTAR"
+
+        # 2. MENINGGAL
+        if cek_data_meninggal():
+            print("⚠️ PELANGGAN MENINGGAL")
+            pg.click(ESCAPE_X, ESCAPE_Y)
+            return "MENINGGAL"
+
+        # 3. NIB MERAH
+        if nib_terdeteksi():
+            print("🔴 NIB MERAH")
+            pg.click(ESCAPE_X, ESCAPE_Y)
+            return "NIB"
+
+        # 4. KAPASITAS PENUH
+        if stuck_page_terdeteksi():
+            print("⚠️ KAPASITAS PENUH")
+            handle_stuck_page()
+            return "STUCK"
+
+        # 5. LOGIN
+        if cek_login():
+            return "LOGIN"
+        # 6. POPUP KONFIRMASI JENIS PELANGGAN
+        if popup_muncul():
+
+            print("📢 KONFIRMASI JENIS PELANGGAN")
+
+            berhasil = handle_popup()
+
+            if berhasil:
+                print("🔄 Melanjutkan pemeriksaan status NIK")
+                time.sleep(0.3)
+                continue
+        # 7. UPDATE HANYA DICATAT
+        # Jangan langsung return UPDATE.
+        if pernyataan_update():
+            update_terlihat = True
+
+        # 8. CEK PESANAN
+        if cek_pesanan():
+            print("🟢 CEK PESANAN")
+            return "CEK_PESANAN"
+
+        time.sleep(DETECTION_INTERVAL)
+
+    # Setelah semua waktu pemeriksaan selesai
+    if update_terlihat:
+        print("🟡 UPDATE TERDETEKSI")
+        return "UPDATE"
+
+    print("⏱ STATUS TIDAK DIKENALI")
+    return "UNKNOWN"
+
+
+# ============================================================
+# DELETE PELANGGAN
+# ============================================================
+
+DELETE_X = 167
+DELETE_Y = 927
+DELETE_COLOR = (188, 89, 91)
+
+DELETE_REASON_X = 729
+DELETE_REASON_Y = 1071
+DELETE_CONFIRM_COLOR = (255, 255, 255)
+
+# Bisa diubah oleh user
+
+ALASAN_DELETE = {
+    "TIDAK_TERDAFTAR": 1,
+    "MENINGGAL": 2,
+    "NIB": 3,
+    "UPDATE_TIDAK_LENGKAP": 4,
+    "DI_BAWAH_UMUR": 5,
+    "MELEBIHI_UMUR": 6,
+}
+
+
+def hapus_pelanggan(alasan, user_note=USER_NOTE):
+
+    if user_note is None:
+        user_note = USER_NOTE
+
+    if alasan not in range(1, 7):
+        print("❌ Alasan DELETE tidak valid")
+        return False
+
+    emergency_stop_check()
+
+    print(f"🗑️ DELETE: alasan {alasan}")
+
+    # Klik DELETE
+    pg.click(DELETE_X, DELETE_Y)
+    print("🖱 1. Klik tombol DELETE")
+    time.sleep(0.5)
+
+    pg.click(DELETE_REASON_X, DELETE_REASON_Y)
+    print("🖱 2. Klik dropdown alasan DELETE")
+    time.sleep(0.5)
+
+    # Pilih alasan
+    for _ in range(alasan):
+        emergency_stop_check()
+        pg.press("down")
+        time.sleep(0.4)
+
+    pg.press("enter")
+    print(f"🖱 3. Pilih alasan DELETE: {alasan}")
+    time.sleep(1.3)
+
+    # Keterangan
+    pg.press("tab")
+    print("🖱 4. Klik kolom keterangan")
+    time.sleep(0.2)
+
+    pg.write(str(user_note), interval=0.03)
+    print(f"🖱 5. Keterangan: {user_note}")
+
+    # Tab dua kali dan konfirmasi
+    pg.press("tab", presses=2, interval=0.1)
+    time.sleep(0.2)
+
+    pg.press("enter")
+    time.sleep(0.71)
+
+    print(f"✅ DELETE dikirim. Alasan: {alasan}")
+
+    return True
+
+
+
+# ============================================================
+# KOORDINAT
+# ============================================================
+SLIDER_X = 1894
+SLIDER_Y = 1354
+
+CAPTCHA_BOX_X = 1852 #Top-Left corner of CAPTCHA
+CAPTCHA_BOX_Y = 807 #Top-Left corner of CAPTCHA
+CAPTCHA_WIDTH = 616 #Width of CAPTCHA area (Bottom-Right_X - Top-Left_X)
+CAPTCHA_HEIGHT = 456 #Height of CAPTCHA area (Bottom-Right_Y - Top-Left_Y)
+
+PELANGGA_TIDAK_TERDAFTAR_X = 2146
+PELANGGA_TIDAK_TERDAFTAR_Y = 719
+PELANGGAN_TIDAK_TERDAFTAR_COLOR = (213, 84, 66)
+
+BACK_CLICK_X = 2119
+BACK_CLICK_Y = 1580
+
+BACK_X = 1722
+BACK_Y = 1439
+
+CEK_XX = 1610 
+CEK_YY = 1069
+
+CEK_X = 1930 
+CEK_Y = 1533
+
+NIK_BOX_X = 2129
+NIK_BOX_Y = 917
+
+POPUP_X = 2147
+POPUP_Y = 1253
+
+STOP_X = 2125
+STOP_Y = 711
+STOP_COLOR =  (225, 148, 55)
+
+STUCK_X = 2685
+STUCK_Y = 430
+
+STUCK_XX = 2515
+STUCK_YY = 756
+
+STUCK_COLOR = (249, 239, 202)
+
+TUTUP_X = 2128
+TUTUP_Y = 1128
+
+LOGIN_BTN_X = 2040
+LOGIN_BTN_Y = 1084
+
+LOGIN_BTN_XX = 2122
+LOGIN_BTN_YY = 1372
+
+LOGIN_COLOR = (126, 169, 82)
+
+UPDATE_SYMBOL_X = 1533
+UPDATE_SYMBOL_Y = 655
+
+SYMBOL_UPDATE_COLOR =  (195, 218, 232)
+
+UPDATE_PAGE_X = 1706
+UPDATE_PAGE_Y = 461
+
+UPDATE_PAGE_COLOR = (131, 207, 146)
+
+UPDATE_POPUP_X = 2145
+UPDATE_POPUP_Y = 759
+
+UPDATE_POPUP_COLOR = (96, 179, 113)
+
+UPDATE_SELANJUTNYA_X = 1922
+UPDATE_SELANJUTNYA_Y = 1000
+
+
+# ============================================================
+# WEBSITE DATA CONTROLS
+# ============================================================
+BARU_DIINPUT_X = 1783       # GANTI dengan koordinat pixel indikator
+BARU_DIINPUT_Y = 835    # GANTI dengan koordinat pixel indikator
+BARU_DIINPUT_COLOR =  (234, 224, 192)  # GANTI dengan warna pixel sebenarnya
+def baru_diinput_terdeteksi():
+    return pixel_match(
+        BARU_DIINPUT_X,
+        BARU_DIINPUT_Y,
+        BARU_DIINPUT_COLOR,
+        toleransi=10
+    )
+COPY_BUTTON_X = 820
+COPY_BUTTON_Y = 921
+COPY_BUTTON_TOLERANCE = 3
+COPY_BUTTON_COLOR = (240, 244, 254)
+
+DOWN_BUTTON_X = 981
+DOWN_BUTTON_Y = 918
+DOWN_BUTTON_COLOR = (237, 246, 240)
+
+
+def pindahkan_data_ke_bawah():
+
+    emergency_stop_check()
+
+    if not pixel_match(
+        DOWN_BUTTON_X,
+        DOWN_BUTTON_Y,
+        DOWN_BUTTON_COLOR,
+        toleransi=15
+    ):
+        print("❌ Tombol DOWN tidak ditemukan")
+        return False
+
+    pg.click(DOWN_BUTTON_X, DOWN_BUTTON_Y)
+    time.sleep(0.8)
+
+    print("✅ Data dipindahkan ke bawah")
+
+    return True
+
+
+# PENTING:
+# Ganti warna ini dengan warna pixel sebenarnya
+# pada tombol/indikator pernyataan update.
+UPDATE_SELANJUTNYA_COLOR = (98, 122, 46)
+
+GAGAL_MELAKUKAN_TRANSAKSI_X = 2177
+GAGAL_MELAKUKAN_TRANSAKSI_Y = 817
+GAGAL_MELAKUKAN_TRANSAKSI_X2 = 2123 
+GAGAL_MELAKUKAN_TRANSAKSI_Y2 = 783
+WARNA_GAGAL_MELAKUKAN_TRANSAKSI = (213, 84, 66)
+WARNA_GAGAL_MELAKUKAN_TRANSAKSI_2 =  (225, 148, 55)
+
+TEMPAT_LAHIR_X = 1681
+TEMPAT_LAHIR_Y = 1201
+
+NIB_RED_X = 2127
+NIB_RED_Y = 612
+
+NIB_RED_COLOR = (191, 116, 47)
+
+NIK_meninggal_X = 1755
+NIK_meninggal_Y = 1094
+
+nik_meninggal_color = (249, 239, 202)
+
+TUTUP_MENINGGAL_X = 1594
+TUTUP_MENINGGAL_Y = 286
+
+POPUP_STUCK_BLUE_X = 1831
+POPUP_STUCK_BLUE_Y = 1345
+
+POPUP_STUCK_BLUE_COLOR = (229, 242, 253)
+
+# ============================================================
+# DROPDOWN TANGGAL
+# ============================================================
+
+TANGGAL_DROPDOWN_X = 1574
+TANGGAL_DROPDOWN_Y = 1390
+
+BULAN_DROPDOWN_X = 2034
+BULAN_DROPDOWN_Y = 1388
+
+TAHUN_DROPDOWN_X = 2431
+TAHUN_DROPDOWN_Y = 1395
+
+TAHUN_AWAL = 2009
+
+BULAN_INDONESIA = {
+    "01": "Januari",
+    "02": "Februari",
+    "03": "Maret",
+    "04": "April",
+    "05": "Mei",
+    "06": "Juni",
+    "07": "Juli",
+    "08": "Agustus",
+    "09": "September",
+    "10": "Oktober",
+    "11": "November",
+    "12": "Desember",
+}
+
+
+# ============================================================
+# UTILITAS
+# ============================================================
+
+def emergency_stop_check():
+    if keyboard.is_pressed("esc"):
+        print("🛑 EMERGENCY STOP PRESSED")
+        sys.exit()
+
+
+def warna_mirip(c1, c2, toleransi=10):
+    return all(
+        abs(a - b) <= toleransi
+        for a, b in zip(c1, c2)
+    )
+
+
+def pixel_match(x, y, color, toleransi=10):
+    try:
+        current = pg.pixel(x, y)
+
+        return warna_mirip(
+            current,
+            color,
+            toleransi=toleransi,
+        )
+
+    except Exception as e:
+        print(
+            f"⚠️ Gagal membaca pixel "
+            f"{x},{y}: {e}"
+        )
+
+        return False
+
+
+# ============================================================
+# LOGIN
+# ============================================================
+
+def cek_login():
+
+    if pixel_match(
+        LOGIN_BTN_XX,
+        LOGIN_BTN_YY,
+        LOGIN_COLOR,
+        10,
+    ):
+
+        print(
+            "⚠️ Logout terdeteksi "
+            "→ login ulang"
+        )
+
+        time.sleep(3.6)
+        pg.click(
+            LOGIN_BTN_X,
+            LOGIN_BTN_Y,
+        )
+
+        time.sleep(5)
+
+        return True
+
+    return False
+
+
+# ============================================================
+# STOP
+# ============================================================
+
+def stop_terdeteksi():
+
+    return pixel_match(
+        STOP_X,
+        STOP_Y,
+        STOP_COLOR,
+        15,
+    )
+
+# ============================================================
+# AMBIL DATA DARI CUSTOM COPY BUTTON
+# ============================================================
+
+def ambil_data_clipboard(raw=None):
+
+    if raw is None:
+        raw = pyperclip.paste()
+
+    raw = raw.strip()
+
+    if not raw:
+        print("❌ Clipboard kosong")
+        return None
+
+    # Pisahkan berdasarkan TAB
+    fields = raw.split("\t")
+
+    if len(fields) != 4:
+
+        print("❌ Format clipboard tidak sesuai")
+        print(f"Data diterima: {raw!r}")
+
+        return None
+
+    nama = fields[0].strip()
+    nik_raw = fields[1].strip()
+    tempat_lahir = fields[2].strip()
+    tanggal_lahir = fields[3].strip()
+
+    # Bersihkan NIK
+    nik = bersihkan_nik(nik_raw)
+
+    if nik is None:
+        print("❌ NIK tidak valid")
+        return "SKIP_NIK"
+
+    # Validasi umur
+    alasan_umur = cek_umur_valid(tanggal_lahir)
+
+    if alasan_umur is None:
+        print("❌ Tanggal lahir tidak valid")
+        return None
+
+    if alasan_umur in (5, 6):
+
+        return {
+            "status": "INVALID_AGE",
+            "nama": nama,
+            "nik": nik,
+            "tempat_lahir": tempat_lahir,
+            "tanggal_lahir": tanggal_lahir,
+            "alasan": alasan_umur
+        }
+
+    data = {
+        "nama": nama,
+        "nik": nik,
+        "tempat_lahir": tempat_lahir,
+        "tanggal_lahir": tanggal_lahir
+    }
+
+    print("\n✅ DATA BERHASIL DIBACA")
+    print("==============================")
+
+    print(f"Nama          : {mask_data(nama, 1, 1)}")
+    print(f"NIK           : {mask_data(nik, 4, 4)}")
+    print(f"Tempat Lahir  : {tempat_lahir}")
+    print(f"Tanggal Lahir : {tanggal_lahir}")
+
+    return data
+
+# ============================================================
+# PELANGGAN TIDAK TERDAFTAR
+# ============================================================
+
+def pelanggan_tidak_terdaftar(timeout=1.8):
+
+    print(
+        "🔎 Mengecek "
+        "pelanggan tidak terdaftar..."
+    )
+
+    start = time.time()
+
+    while time.time() - start < timeout:
+
+        emergency_stop_check()
+
+        if pixel_match(
+            PELANGGA_TIDAK_TERDAFTAR_X,
+            PELANGGA_TIDAK_TERDAFTAR_Y,
+            PELANGGAN_TIDAK_TERDAFTAR_COLOR,
+            15,
+        ):
+
+            print(
+                "🔴 Pelanggan "
+                "tidak terdaftar"
+            )
+
+            return True
+
+        time.sleep(0.1)
+
+    print(
+        "✅ Pelanggan "
+        "tidak terdaftar tidak terdeteksi"
+    )
+
+    return False
+
+
+# ============================================================
+# UPDATE
+# ============================================================
+
+def pernyataan_update():
+
+    return pixel_match(
+        UPDATE_SELANJUTNYA_X,
+        UPDATE_SELANJUTNYA_Y,
+        UPDATE_SELANJUTNYA_COLOR,
+        10,
+    )
+
+
+def update_page_ready():
+
+    return pixel_match(
+        UPDATE_SYMBOL_X,
+        UPDATE_SYMBOL_Y,
+        SYMBOL_UPDATE_COLOR,
+        10,
+    )
+
+
+def update_page_snk():
+
+    return pixel_match(
+        UPDATE_PAGE_X,
+        UPDATE_PAGE_Y,
+        UPDATE_PAGE_COLOR,
+        10,
+    )
+
+
+def update_popup_ready():
+
+    return pixel_match(
+        UPDATE_POPUP_X,
+        UPDATE_POPUP_Y,
+        UPDATE_POPUP_COLOR,
+        10,
+    )
+
+
+# ============================================================
+# CEK PESANAN
+# ============================================================
+
+CEK_COLOR = (180, 182, 185)
+BACK_COLOR = (98, 122, 46)
+
+
+def cek_pesanan():
+
+    return pixel_match(
+        CEK_XX,
+        CEK_YY,
+        CEK_COLOR,
+        10,
+    )
+
+
+# ============================================================
+# NIB
+# ============================================================
+
+def nib_terdeteksi():
+
+    return pixel_match(
+        NIB_RED_X,
+        NIB_RED_Y,
+        NIB_RED_COLOR,
+        10,
+    )
+
+
+# ============================================================
+# MENINGGAL
+# ============================================================
+
+def cek_data_meninggal():
+
+    return pixel_match(
+        NIK_meninggal_X,
+        NIK_meninggal_Y,
+        nik_meninggal_color,
+        10,
+    )
+
+
+# ============================================================
+# GAGAL TRANSAKSI
+# ============================================================
+
+def gagal_melakukan_transaksi():
+
+    return pixel_match(
+        GAGAL_MELAKUKAN_TRANSAKSI_X,
+        GAGAL_MELAKUKAN_TRANSAKSI_Y,
+        WARNA_GAGAL_MELAKUKAN_TRANSAKSI,
+        10,
+    )
+def gagal_melakukan_transaksi2():
+
+    return pixel_match(
+        GAGAL_MELAKUKAN_TRANSAKSI_X2,
+        GAGAL_MELAKUKAN_TRANSAKSI_Y2,
+        WARNA_GAGAL_MELAKUKAN_TRANSAKSI_2,
+        10,
+    )
+
+
+# ============================================================
+# POPUP
+# ============================================================
+
+POPUP_COLOR = (98, 122, 46)
+
+
+def popup_muncul():
+
+    return pixel_match(
+        POPUP_X,
+        POPUP_Y,
+        POPUP_COLOR,
+        10,
+    )
+
+
+def popup_stuck():
+
+    return pixel_match(
+        POPUP_STUCK_BLUE_X,
+        POPUP_STUCK_BLUE_Y,
+        POPUP_STUCK_BLUE_COLOR,
+        10,
+    )
+
+
+# ============================================================
+# STUCK PAGE
+# ============================================================
+
+def stuck_page_terdeteksi():
+
+    return pixel_match(
+        STUCK_XX,
+        STUCK_YY,
+        STUCK_COLOR,
+        10,
+    )
+
+
+# ============================================================
+# WAIT
+# ============================================================
+
+def wait_with_timeout(
+    check_func,
+    timeout=10,
+    interval=0.3,
+    label="",
+):
+
+    start = time.time()
+
+    while True:
+
+        emergency_stop_check()
+
+        if check_func():
+
+            print(
+                f"✅ {label} terdeteksi"
+            )
+
+            return "SUCCESS"
+
+        if time.time() - start >= timeout:
+
+            print(
+                f"⏱ TIMEOUT: {label}"
+            )
+
+            return "TIMEOUT"
+
+        time.sleep(interval)
+
+
+# ============================================================
+# HANDLE STUCK
+# ============================================================
+
+def handle_stuck_page():
+
+    if not stuck_page_terdeteksi():
+        return False
+
+    print(
+        "⚠️ STUCK PAGE "
+        "→ recovery"
+    )
+
+    pg.click(
+        STUCK_X,
+        STUCK_Y,
+    )
+
+    time.sleep(0.8)
+
+    pg.click(
+        TUTUP_X,
+        TUTUP_Y,
+    )
+
+    time.sleep(0.5)
+
+    return True
+
+
+# ============================================================
+# ARCHIVE KAPASITAS PENUH
+# ============================================================
+
+ARCHIVE_X = 1125
+ARCHIVE_Y = 919
+
+ARCHIVE_CONFIRM_X = 1077
+ARCHIVE_CONFIRM_Y = 1239
+
+ARCHIVE_CONFIRM_COLOR = (177, 81, 83)
+
+
+def archive_kapasitas():
+
+    emergency_stop_check()
+
+    print("📦 MEMPROSES ARCHIVE")
+
+    # Klik tombol ARCHIVE
+    pg.click(ARCHIVE_X, ARCHIVE_Y)
+    time.sleep(0.6)
+
+    # Tunggu tombol konfirmasi muncul
+    hasil = wait_with_timeout(
+        lambda: pixel_match(
+            ARCHIVE_CONFIRM_X,
+            ARCHIVE_CONFIRM_Y,
+            ARCHIVE_CONFIRM_COLOR,
+            toleransi=15
+        ),
+        timeout=5,
+        interval=0.2,
+        label="ARCHIVE CONFIRMATION"
+    )
+
+    if hasil != "SUCCESS":
+        print("❌ Konfirmasi ARCHIVE tidak muncul")
+        return False
+
+    pg.click(ARCHIVE_CONFIRM_X, ARCHIVE_CONFIRM_Y)
+    time.sleep(1)
+
+    print("✅ ARCHIVE selesai")
+
+    return True
+
+# ============================================================
+# HANDLE POPUP KONFIRMASI JENIS PELANGGAN
+# ============================================================
+
+def handle_popup():
+
+    emergency_stop_check()
+
+    if not popup_muncul():
+        return False
+
+    print("📢 POPUP KONFIRMASI PELANGGAN TERDETEKSI")
+
+    # Klik konfirmasi pertama
+    pg.click(2159, 976)
+    time.sleep(0.8)
+
+    # Periksa apakah popup stuck
+    if popup_stuck():
+
+        print("⚠️ Popup STUCK terdeteksi")
+        return True
+
+    # Klik konfirmasi / penutupan berikutnya
+    pg.click(POPUP_X, POPUP_Y)
+    time.sleep(0.6)
+
+    print("✅ POPUP BERHASIL DITANGANI")
+
+    return True
+
+
+# ============================================================
+# HANDLE POPUP STUCK
+# ============================================================
+
+def handle_popup_stuck():
+
+    if not popup_stuck():
+        return False
+
+    print(
+        "⚠️ Popup stuck"
+    )
+
+    pg.click(
+        1583,
+        494,
+    )
+
+    time.sleep(0.6)
+
+    return True
+
+
+# ============================================================
+# KAPASITAS
+# ============================================================
+
+def cek_kapasitas():
+
+    start = time.time()
+
+    while time.time() - start < 0.8:
+
+        emergency_stop_check()
+
+        if stuck_page_terdeteksi():
+
+            print(
+                "⚠️ Kapasitas penuh"
+            )
+
+            handle_stuck_page()
+
+            return "KAPASITAS"
+
+        time.sleep(0.15)
+
+    return False
+
+# ============================================================
+# PARSE TANGGAL
+# ============================================================
+
+def parse_tanggal(tanggal):
+
+    if not tanggal:
+
+        print(
+            "❌ Tanggal kosong"
+        )
+
+        return None
+
+    if isinstance(
+        tanggal,
+        datetime,
+    ):
+
+        dt = tanggal
+
+    else:
+
+        tanggal = str(
+            tanggal
+        ).strip()
+
+        formats = [
+            "%d-%m-%Y",
+            "%d/%m/%Y",
+            "%Y-%m-%d",
+            "%d-%m-%y",
+            "%d/%m/%y",
+        ]
+
+        dt = None
+
+        for fmt in formats:
+
+            try:
+
+                dt = datetime.strptime(
+                    tanggal,
+                    fmt,
+                )
+
+                break
+
+            except ValueError:
+                continue
+
+        if dt is None:
+
+            print(
+                "❌ Format tanggal "
+                f"tidak dikenali: {tanggal}"
+            )
+
+            return None
+
+    return {
+        "hari": dt.day,
+        "bulan_angka": dt.month,
+        "bulan": BULAN_INDONESIA[
+            f"{dt.month:02d}"
+        ],
+        "tahun": dt.year,
+    }
+
+
+# ============================================================
+# UMUR
+# ============================================================
+
+def hitung_umur(tanggal_lahir):
+
+    data = parse_tanggal(
+        tanggal_lahir
+    )
+
+    if not data:
+        return None
+
+    lahir = datetime(
+        data["tahun"],
+        data["bulan_angka"],
+        data["hari"],
+    ).date()
+
+    hari_ini = datetime.now().date()
+
+    umur = (
+        hari_ini.year
+        - lahir.year
+    )
+
+    if (
+        hari_ini.month,
+        hari_ini.day
+    ) < (
+        lahir.month,
+        lahir.day
+    ):
+
+        umur -= 1
+
+    print(
+        f"🎂 Umur: {umur} tahun"
+    )
+
+    return umur
+
+
+def cek_umur_valid(tanggal_lahir):
+
+    umur = hitung_umur(tanggal_lahir)
+
+    if umur is None:
+        return None
+
+    if umur < 17:
+        print(f"🚫 Umur {umur} → di bawah 17")
+        return 5
+
+    if umur > 70:
+        print(f"🚫 Umur {umur} → di atas 70")
+        return 6
+
+    print(f"✅ Umur {umur} valid")
+
+    return 0
+
+# ============================================================
+# PILIH HARI
+# ============================================================
+
+def pilih_hari(hari):
+
+    pg.click(
+        TANGGAL_DROPDOWN_X,
+        TANGGAL_DROPDOWN_Y,
+    )
+
+    time.sleep(0.4)
+
+    for _ in range(hari):
+
+        pg.press("down")
+
+        time.sleep(0.03)
+
+    pg.press("enter")
+
+    time.sleep(0.4)
+
+    return True
+
+
+# ============================================================
+# PILIH BULAN
+# ============================================================
+
+def pilih_bulan(bulan):
+
+    pg.click(
+        BULAN_DROPDOWN_X,
+        BULAN_DROPDOWN_Y,
+    )
+
+    time.sleep(0.4)
+
+    for _ in range(bulan):
+
+        pg.press("down")
+
+        time.sleep(0.03)
+
+    pg.press("enter")
+
+    time.sleep(0.4)
+
+    return True
+
+
+# ============================================================
+# PILIH TAHUN
+# ============================================================
+
+def pilih_tahun(tahun):
+
+    if tahun > TAHUN_AWAL:
+
+        print(
+            "❌ Tahun di luar range"
+        )
+
+        return False
+
+    pg.click(
+        TAHUN_DROPDOWN_X,
+        TAHUN_DROPDOWN_Y,
+    )
+
+    time.sleep(0.4)
+
+    jumlah_down = (
+        TAHUN_AWAL
+        - tahun
+        + 1
+    )
+
+    for _ in range(jumlah_down):
+
+        pg.press("down")
+
+        time.sleep(0.03)
+
+    pg.press("enter")
+
+    time.sleep(0.4)
+
+    return True
+
+
+# ============================================================
+# ISI TANGGAL LAHIR
+# ============================================================
+import re
+
+
+def bersihkan_nik(nik):
+    """
+    Membersihkan NIK dari karakter yang tidak diperlukan.
+
+    Contoh:
+        1604067112800187   -> 1604067112800187
+        16_04067112800187  -> 1604067112800187
+        1604-0671-1280-0187 -> 1604067112800187
+        1604 0671 1280 0187 -> 1604067112800187
+
+    Hanya angka 0-9 yang dipertahankan.
+    NIK harus berjumlah tepat 16 digit.
+    """
+
+    if nik is None:
+        return None
+
+    # Ubah ke string dan hilangkan spasi awal/akhir
+    nik = str(nik).strip()
+
+    # Hanya ambil angka 0-9
+    nik_bersih = re.sub(r"[^0-9]", "", nik)
+
+    # Validasi panjang
+    if len(nik_bersih) != 16:
+
+        print(
+            f"⚠️ NIK tidak valid: "
+            f"'{nik}' → '{nik_bersih}' "
+            f"({len(nik_bersih)} digit)"
+        )
+
+        return None
+
+    return nik_bersih
+
+def isi_tanggal_lahir(
+    tanggal_lahir
+):
+
+    data = parse_tanggal(
+        tanggal_lahir
+    )
+
+    if not data:
+        return False
+
+    if not pilih_hari(
+        data["hari"]
+    ):
+
+        return False
+
+    if not pilih_bulan(
+        data["bulan_angka"]
+    ):
+
+        return False
+
+    if not pilih_tahun(
+        data["tahun"]
+    ):
+
+        return False
+
+    print(
+        "✅ Tanggal lahir berhasil"
+    )
+
+    return True
+
+
+# ============================================================
+# HANDLE UPDATE DATA
+# ============================================================
+
+def handle_update_data(
+    nik,
+    tempat_lahir,
+    tanggal_lahir,
+):
+
+    print(
+        "\n=============================="
+    )
+    print(
+        "🟡 HANDLE UPDATE DATA"
+    )
+    print(
+        "=============================="
+    )
+
+    time.sleep(0.5)
+
+    # ==========================================
+    # KLIK UPDATE SELANJUTNYA
+    # ==========================================
+
+    print(
+        "🖱 Klik UPDATE SELANJUTNYA"
+    )
+
+    pg.click(
+        UPDATE_SELANJUTNYA_X,
+        UPDATE_SELANJUTNYA_Y,
+    )
+
+    time.sleep(0.8)
+
+    # ==========================================
+    # DETEKSI HALAMAN SETELAH KLIK
+    # ==========================================
+
+    status = deteksi_setelah_klik_update(
+        timeout=5
+    )
+
+    print(
+        f"📌 STATUS SETELAH UPDATE = {status}"
+    )
+
+    # ==========================================
+    # LANGSUNG CEK PESANAN
+    # ==========================================
+
+    if status == "DIRECT_CEK_PESANAN":
+
+        print(
+            "🟢 Tidak perlu isi data update"
+        )
+
+        return "DIRECT_CEK_PESANAN"
+
+    # ==========================================
+    # LOGIN
+    # ==========================================
+
+    if status == "LOGIN":
+
+        return "LOGIN"
+
+    # ==========================================
+    # STUCK
+    # ==========================================
+
+    if status == "STUCK":
+
+        print("⚠️ Kapasitas penuh")
+
+        if archive_kapasitas():
+            return "NEXT"
+
+        return "RETRY"
+
+    # ==========================================
+    # BUKAN HALAMAN UPDATE
+    # ==========================================
+
+    if status != "UPDATE_DATA":
+
+        print(
+            "❌ Halaman update tidak dikenali"
+        )
+
+        return "SKIP"
+
+    # ==========================================
+    # SEKARANG BARU ISI DATA
+    # ==========================================
+
+    print(
+        "📝 Halaman update membutuhkan "
+        "pengisian data"
+    )
+
+    # ------------------------------------------
+    # TEMPAT LAHIR
+    # ------------------------------------------
+
+    pg.click(
+        TEMPAT_LAHIR_X,
+        TEMPAT_LAHIR_Y,
+    )
+
+    time.sleep(0.3)
+
+    pg.write(
+        str(tempat_lahir)
+    )
+
+    print(
+        f"✅ Tempat lahir: "
+        f"{tempat_lahir}"
+    )
+
+    # ------------------------------------------
+    # TANGGAL LAHIR
+    # ------------------------------------------
+
+    if not isi_tanggal_lahir(
+        tanggal_lahir
+    ):
+
+        print(
+            "❌ Gagal isi tanggal lahir"
+        )
+
+        return "SKIP"
+
+    time.sleep(0.5)
+
+    # ------------------------------------------
+    # SUBMIT UPDATE
+    # ------------------------------------------
+
+    pg.press("tab")
+
+    time.sleep(0.4)
+
+    pg.press("enter")
+
+    time.sleep(0.5)
+
+    pg.press("enter")
+
+    time.sleep(0.8)
+
+    # ------------------------------------------
+    # POPUP UPDATE
+    # ------------------------------------------
+
+    hasil = wait_with_timeout(
+        lambda: update_popup_ready(),
+        timeout=10,
+        label="POPUP UPDATE",
+    )
+
+    if hasil != "SUCCESS":
+
+        print(
+            "❌ Popup update "
+            "tidak terdeteksi"
+        )
+
+        return "SKIP"
+
+    pg.press("enter")
+
+    time.sleep(0.8)
+
+    print(
+        "✅ Update data selesai"
+    )
+
+    return "OK"
+
+def deteksi_setelah_klik_update(timeout=5):
+    """
+    Setelah tombol UPDATE_SELANJUTNYA diklik,
+    tentukan apakah:
+    
+    1. langsung masuk CEK_PESANAN
+    2. masuk halaman UPDATE DATA
+    3. belum jelas
+    """
+
+    print(
+        "\n🔎 DETEKSI SETELAH KLIK UPDATE"
+    )
+
+    start = time.time()
+
+    while time.time() - start < timeout:
+
+        emergency_stop_check()
+
+        # ==========================================
+        # PRIORITAS 1
+        # LANGSUNG CEK PESANAN
+        # ==========================================
+
+        if cek_pesanan():
+
+            print(
+                "🟢 Setelah klik UPDATE → "
+                "langsung CEK PESANAN"
+            )
+
+            return "DIRECT_CEK_PESANAN"
+
+        # ==========================================
+        # PRIORITAS 2
+        # HALAMAN UPDATE DATA
+        # ==========================================
+        if pernyataan_update():
+            print("Menuju Halaman Update Data")
+            
+            pg.press("enter")
+            
+            time.sleep(0.8)
+
+        if update_page_ready():
+
+            print(
+                "🟡 Setelah klik UPDATE → "
+                "HALAMAN UPDATE DATA"
+            )
+
+            return "UPDATE_DATA"
+
+        # ==========================================
+        # LOGIN
+        # ==========================================
+
+        if cek_login():
+
+            print(
+                "🔐 Login terdeteksi"
+            )
+
+            return "LOGIN"
+
+        # ==========================================
+        # STUCK
+        # ==========================================
+
+        if stuck_page_terdeteksi():
+
+            print(
+                "⚠️ STUCK terdeteksi"
+            )
+
+            return "STUCK"
+
+        time.sleep(0.15)
+
+    print(
+        "⏱ Timeout deteksi setelah "
+        "klik UPDATE"
+    )
+
+    return "UNKNOWN"
+
+# =====================
+# CAPTCHA STATUS CHECK (VERY IMPORTANT)
+# =====================
+# 👉 warna ini HARUS kamu ambil dari kondisi:
+# - jika CAPTCHA BERHASIL (biasanya tombol berubah / hilang)
+SUCCESS_X = 2111
+SUCCESS_Y = 341
+SUCCESS_COLOR = (166, 185, 87)  # ⚠️ ganti sesuai kondisi berhasil
+# 👉 warna jika CAPTCHA masih muncul / gagal
+FAIL_X = 2021
+FAIL_Y = 948
+FAIL_COLOR = (69, 70, 75)  # ⚠️ sesuaikan
+
+def captcha_berhasil():
+    return warna_mirip(pg.pixel(SUCCESS_X, SUCCESS_Y), SUCCESS_COLOR)
+def captcha_gagal():
+    return warna_mirip(pg.pixel(FAIL_X, FAIL_Y), FAIL_COLOR)
+def human_drag(start_x, start_y, distance):
+    pg.moveTo(start_x, start_y, duration=0.009)
+    pg.mouseDown()
+
+    steps = 10
+    current = 0
+
+    for i in range(steps):
+        progress = (i + 1) / steps
+        ease = progress * progress + random.uniform(-0.02, 0.02)
+
+        target = int(distance * ease)
+        move = target - current
+        current = target
+
+        pg.moveRel(
+            move,
+            random.randint(-2, 2),
+            duration=random.uniform(0.005, 0.015)
+        )
+
+    # 🔥 human-like correction
+    pg.moveRel(2, 0, duration=0.04)
+    pg.moveRel(-1, 0, duration=0.03)
+    pg.moveRel(1, 0, duration=0.02)
+
+    time.sleep(random.uniform(0.05, 0.12))
+    pg.mouseUp()
+def solve_captcha_with_retry():
+    for attempt in range(1, MAX_CAPTCHA_RETRY + 1):
+        print(f"🧩 CAPTCHA attempt {attempt}")
+
+        samples = []
+        SAMPLE_COUNT = 4
+        if gagal_melakukan_transaksi():
+            print("⚠️ Gagal melakukan transaksi → skip")
+            time.sleep(0.5)
+            pg.press('enter')
+            time.sleep(DELAY)
+            break
+        if gagal_melakukan_transaksi2():
+            print("⚠️ Gagal melakukan transaksi → skip")
+            time.sleep(0.5)
+            pg.press('enter')
+            time.sleep(DELAY)
+            break
+
+        for _ in range(SAMPLE_COUNT):
+            time.sleep(0.05)
+            if captcha_berhasil():
+                print("✅ SUCCESS")
+                return True
+            gx, score = solve_captcha(
+                (CAPTCHA_BOX_X, CAPTCHA_BOX_Y, CAPTCHA_WIDTH, CAPTCHA_HEIGHT)
+            )
+            samples.append(gx)
+
+        if not samples:
+            continue
+        
+        if captcha_berhasil():
+            print("✅ SUCCESS (Pre-solve check)")
+            return True
+        gap_x = int(np.median(samples))
+        gap_x = max(10, min(gap_x, CAPTCHA_WIDTH - 10))
+
+        gap_screen_x = CAPTCHA_BOX_X + int(gap_x * SCALE_X)
+        SLIDER_CENTER = 24
+
+        distance = gap_screen_x - (SLIDER_X + SLIDER_CENTER)
+        if captcha_berhasil():
+            print("✅ SUCCESS")
+            return True
+        print("distance:", distance)
+
+        human_drag(SLIDER_X, SLIDER_Y, distance)
+        time.sleep(0.25)
+
+        # optional tiny delay before correction scan
+        time.sleep(0.19)
+
+        # 🔥 recheck only if needed
+        gx, score = solve_captcha(
+            (CAPTCHA_BOX_X, CAPTCHA_BOX_Y, CAPTCHA_WIDTH, CAPTCHA_HEIGHT)
+        )
+
+        target = CAPTCHA_BOX_X + gx
+        current = SLIDER_X + SLIDER_CENTER
+        diff = target - current
+
+        # 🚨 SECOND STOP CONDITION (IMPORTANT)
+        if captcha_berhasil():
+            print("✅ SUCCESS (post-check)")
+            return True
+
+        if abs(diff) > 80:
+            print("⚠️ skip correction (too large)")
+            continue
+
+        print("❌ FAILED")
+
+    return False
+
+
+
+# ============================================================
+# PROSES CEK PESANAN
+# ============================================================
+
+def proses_cek_pesanan(
+    nama,
+    nik,
+    tempat_lahir,
+    tanggal_lahir,
+):
+
+    print(
+        "\n=============================="
+    )
+    print(
+        "🛒 PROSES CEK PESANAN"
+    )
+    print(
+        "=============================="
+    )
+
+    # --------------------------------
+    # TUNGGU CEK PESANAN
+    # --------------------------------
+
+    hasil = wait_with_timeout(
+        lambda: cek_pesanan(),
+        timeout=10,
+        label="CEK PESANAN",
+    )
+
+    if hasil != "SUCCESS":
+        print("❌ CEK PESANAN timeout")
+        return "RETRY"
+
+    # --------------------------------
+    # KLIK CEK PESANAN
+    # --------------------------------
+
+    pg.click(
+        CEK_X,
+        CEK_Y
+    )
+
+    time.sleep(0.5)
+
+    # --------------------------------
+    # TAB + ENTER
+    # --------------------------------
+
+    pg.press("tab")
+    time.sleep(0.2)
+
+    pg.press("enter")
+    time.sleep(0.5)
+
+    # --------------------------------
+    # CAPTCHA
+    # --------------------------------
+
+    success = solve_captcha_with_retry()
+
+    if not success:
+        winsound.Beep(1500, 700)
+
+        print("❌ CAPTCHA GAGAL TOTAL")
+
+        return "CAPTCHA_GAGAL"
+
+    # --------------------------------
+    # CEK GAGAL TRANSAKSI
+    # --------------------------------
+
+    if gagal_melakukan_transaksi():
+
+        print(
+            "⚠️ Gagal melakukan transaksi"
+        )
+
+        pg.press("enter")
+        time.sleep(0.5)
+
+        return "GAGAL_TRANSAKSI"
+    if gagal_melakukan_transaksi2():
+
+        print(
+            "⚠️ Gagal melakukan transaksi"
+        )
+
+        pg.press("enter")
+        time.sleep(0.5)
+
+        return "GAGAL_TRANSAKSI"
+
+    # --------------------------------
+    # CEK LOGIN
+    # --------------------------------
+
+    if cek_login():
+
+        print(
+            "🔐 Login terdeteksi"
+        )
+
+        return "LOGIN"
+
+    # --------------------------------
+    # TUNGGU BACK
+    # --------------------------------
+
+    hasil = wait_with_timeout(
+        lambda: pixel_match(
+            BACK_X,
+            BACK_Y,
+            BACK_COLOR,
+            10
+        ),
+        timeout=10,
+        label="BACK BUTTON"
+    )
+
+    if hasil != "SUCCESS":
+
+        print(
+            "❌ BACK tidak muncul"
+        )
+
+        return "RETRY"
+
+    # --------------------------------
+    # KLIK BACK — HANYA SEKALI
+    # --------------------------------
+
+    pg.click(
+        BACK_CLICK_X,
+        BACK_CLICK_Y
+    )
+
+    time.sleep(0.7)
+
+    print(
+        "✅ BACK button clicked"
+    )
+
+    return "OK"
+
+# ============================================================
+# COPY CELL
+# ============================================================
+
+def copy_cell():
+
+    pg.hotkey(
+        "ctrl",
+        "c",
+    )
+
+    time.sleep(0.25)
+
+    return (
+        pyperclip
+        .paste()
+        .strip()
+    )
+
+# ============================================================
+# MENUNGGU CUSTOM COPY BUTTON
+# ============================================================
+
+def tunggu_data_baru():
+
+    print("\n⏳ Menunggu CUSTOM COPY BUTTON...")
+    print("Tekan ESC untuk menghentikan bot.")
+
+    while True:
+
+        emergency_stop_check()
+
+        # --------------------------------
+        # DETEKSI WARNA TOMBOL
+        # --------------------------------
+
+        if pixel_match(
+            COPY_BUTTON_X,
+            COPY_BUTTON_Y,
+            COPY_BUTTON_COLOR,
+            COPY_BUTTON_TOLERANCE
+        ):
+
+            print("\n🟢 CUSTOM COPY BUTTON TERDETEKSI")
+
+            # --------------------------------
+            # SIAPKAN CLIPBOARD
+            # --------------------------------
+
+            sentinel = "__BOT_WAITING_FOR_COPY__"
+
+            pyperclip.copy(sentinel)
+
+            time.sleep(0.15)
+
+            # --------------------------------
+            # KLIK TOMBOL COPY
+            # --------------------------------
+
+            pg.click(
+                COPY_BUTTON_X,
+                COPY_BUTTON_Y
+            )
+
+            print("🖱 Tombol COPY diklik")
+
+            # --------------------------------
+            # TUNGGU CLIPBOARD TERISI
+            # --------------------------------
+
+            start = time.time()
+
+            while time.time() - start < 3:
+
+                emergency_stop_check()
+
+                raw = pyperclip.paste()
+
+                if raw and raw != sentinel:
+
+                    print("📋 Data berhasil disalin!")
+
+                    time.sleep(0.15)
+
+                    return ambil_data_clipboard(raw)
+
+                time.sleep(0.1)
+
+            print("❌ Clipboard tidak menerima data")
+
+            time.sleep(0.5)
+
+        time.sleep(0.15)
+
+# ============================================================
+# SUBMIT NIK
+# ============================================================
+
+def submit_nik(nik):
+
+    print(
+        "\n📋 SUBMIT NIK"
+    )
+
+    pg.click(
+        NIK_BOX_X,
+        NIK_BOX_Y,
+    )
+
+    time.sleep(0.2)
+
+    pg.hotkey(
+        "ctrl",
+        "a",
+    )
+
+    time.sleep(0.1)
+
+    pg.write(
+        str(nik),
+        interval=0.02,
+    )
+
+    time.sleep(0.3)
+
+    pg.press("tab")
+
+    time.sleep(0.15)
+
+    pg.press("enter")
+
+    time.sleep(
+        WAIT_AFTER_SUBMIT_NIK
+    )
+
+    print(
+        "✅ NIK berhasil "
+        "di-submit"
+    )
+
+
+
+# ============================================================
+# HANDLE STATUS
+# ============================================================
+
+def handle_status_setelah_nik(
+    status,
+    nama,
+    nik,
+    tempat_lahir,
+    tanggal_lahir,
+):
+    # BARU SAJA DIINPUT
+    if status == "BARU_DIINPUT":
+
+        print("🔄 Data sudah pernah diinput")
+
+        pg.click(ESCAPE_X, ESCAPE_Y)
+        time.sleep(0.5)
+
+        print("✅ Popup ditutup, data siap dipindahkan")
+
+        return "MOVE_ONLY"
+    # TIDAK TERDAFTAR
+    if status == "TIDAK_TERDAFTAR":
+
+        print("🗑️ DELETE: TIDAK TERDAFTAR")
+
+        if hapus_pelanggan(
+            ALASAN_DELETE["TIDAK_TERDAFTAR"]
+        ):
+            return "NEXT"
+
+        return "RETRY"
+
+    # MENINGGAL
+    if status == "MENINGGAL":
+
+        print("🗑️ DELETE: MENINGGAL")
+
+        if hapus_pelanggan(
+            ALASAN_DELETE["MENINGGAL"]
+        ):
+            return "NEXT"
+
+        return "RETRY"
+
+    # NIB MERAH
+    if status == "NIB":
+
+        print("🗑️ DELETE: NIB MERAH")
+
+        if hapus_pelanggan(
+            ALASAN_DELETE["NIB"]
+        ):
+            return "NEXT"
+
+        return "RETRY"
+
+    # STUCK / KAPASITAS PENUH
+    if status == "STUCK":
+
+        print("📦 ARCHIVE: KAPASITAS PENUH")
+
+        if archive_kapasitas():
+            return "NEXT"
+
+        return "RETRY"
+
+    # LOGIN
+    if status == "LOGIN":
+
+        print("🔐 LOGIN DIPERLUKAN")
+
+        return "LOGIN"
+
+    # UPDATE
+    if status == "UPDATE":
+
+        print("🟡 UPDATE TERDETEKSI")
+
+        hasil = handle_update_data(
+            nik,
+            tempat_lahir,
+            tanggal_lahir
+        )
+
+        if hasil == "OK":
+            return proses_cek_pesanan(
+                nama,
+                nik,
+                tempat_lahir,
+                tanggal_lahir
+            )
+
+        if hasil == "DIRECT_CEK_PESANAN":
+            return proses_cek_pesanan(
+                nama,
+                nik,
+                tempat_lahir,
+                tanggal_lahir
+            )
+
+        if hasil == "STUCK":
+
+            if archive_kapasitas():
+                return "NEXT"
+
+            return "RETRY"
+
+        if hasil == "LOGIN":
+            return "LOGIN"
+
+        return "RETRY"
+
+    # CEK PESANAN LANGSUNG
+    if status == "CEK_PESANAN":
+
+        return proses_cek_pesanan(
+            nama,
+            nik,
+            tempat_lahir,
+            tanggal_lahir
+        )
+
+    return "RETRY"
+
+# ============================================================
+# PROSES SATU DATA
+# ============================================================
+def mask_data(value, visible_start=1, visible_end=1):
+    """
+    Menyamarkan data sensitif.
+    Contoh:
+    SUMARNI -> S*****I
+    7604067112800187 -> 7**************7
+    """
+
+    if value is None:
+        return ""
+
+    value = str(value)
+
+    if len(value) <= visible_start + visible_end:
+        return "*" * len(value)
+
+    middle_length = len(value) - visible_start - visible_end
+
+    return (
+        value[:visible_start]
+        + "*" * middle_length
+        + value[-visible_end:]
+    )
+def proses_satu_data(data):
+
+    nama = data["nama"]
+    nik = data["nik"]
+    tempat_lahir = data["tempat_lahir"]
+    tanggal_lahir = data["tanggal_lahir"]
+
+    print(
+    "📦 DATA YANG DIPROSES"
+    )
+    print(
+        "================================"
+    )
+
+    print(
+        f"Nama          : {mask_data(nama, 1, 1)}"
+    )
+
+    print(
+        f"NIK           : {mask_data(nik, 4, 4)}"
+    )
+
+    print(
+        f"Tempat Lahir  : {mask_data(tempat_lahir, 1, 1)}"
+    )
+
+    print(
+        f"Tanggal Lahir : **-**-{str(tanggal_lahir)[-4:]}"
+    )
+
+    retry_count = 0
+
+    while retry_count < MAX_RETRY_PAGE:
+
+        emergency_stop_check()
+
+
+        retry_count += 1
+
+        print(
+            f"\n🔄 Percobaan "
+            f"{retry_count}/"
+            f"{MAX_RETRY_PAGE}"
+        )
+
+        # --------------------------------
+        # FOKUS KE FORM NIK
+        # --------------------------------
+
+        pg.click(
+            2319,
+            697,
+        ) # KLIK CATAT PENJUALAN
+
+        time.sleep(0.2)
+        if stop_terdeteksi():
+
+            print(
+                "🛑 STOP signal"
+            )
+
+            return "STOP"
+
+        # --------------------------------
+        # SUBMIT NIK
+        # --------------------------------
+
+        submit_nik(nik)
+
+        # --------------------------------
+        # DETEKSI
+        # --------------------------------
+
+        status = (
+            deteksi_halaman_setelah_nik(
+                DETECTION_TIMEOUT
+            )
+        )
+
+        print(
+            f"📌 STATUS = {status}"
+        )
+
+        # --------------------------------
+        # HANDLE
+        # --------------------------------
+
+        hasil = (
+            handle_status_setelah_nik(
+                status,
+                nama,
+                nik,
+                tempat_lahir,
+                tanggal_lahir,
+            )
+        )
+
+        print(
+            f"📌 HASIL = {hasil}"
+        )
+
+        # --------------------------------
+        # NEXT DATA
+        # --------------------------------
+
+        if hasil == "NEXT":
+
+            return "NEXT"
+        
+        if hasil == "MOVE_ONLY":
+            
+            return "MOVE_ONLY"
+
+        # --------------------------------
+        # SUCCESS
+        # --------------------------------
+
+        if hasil == "OK":
+
+            return "MOVED"
+
+        # --------------------------------
+        # LOGIN
+        # --------------------------------
+
+        if hasil == "LOGIN":
+
+            print(
+                "🔐 Login ulang"
+            )
+
+            time.sleep(1)
+
+            continue
+
+        # --------------------------------
+        # RETRY
+        # --------------------------------
+
+        if hasil == "RETRY":
+
+            print(
+                "🔄 Retry proses"
+            )
+
+            time.sleep(1)
+
+            continue
+
+        # --------------------------------
+        # CAPTCHA GAGAL
+        # --------------------------------
+
+        if hasil == "CAPTCHA_GAGAL":
+
+            print(
+                "❌ CAPTCHA timeout/gagal"
+            )
+
+            winsound.Beep(
+                1500,
+                700,
+            )
+
+            return "NEXT"
+
+        # --------------------------------
+        # GAGAL TRANSAKSI
+        # --------------------------------
+
+        if hasil == "GAGAL_TRANSAKSI":
+
+            print(
+                "⚠️ Gagal transaksi"
+            )
+
+            return "NEXT"
+
+        # --------------------------------
+        # DATABASE ERROR
+        # --------------------------------
+
+        if hasil == "DATABASE_ERROR":
+
+            print(
+                "❌ Database error"
+            )
+
+            return "NEXT"
+
+    print(
+        "❌ Retry maksimal tercapai"
+    )
+    pg.press('esc')
+
+    return "STOP"
+
+
+# ============================================================
+# MAIN LOOP
+# ============================================================
+
+def main():
+
+    print(
+        "================================"
+    )
+
+    print(
+        "🤖 BOT DIMULAI"
+    )
+
+    print(
+        "================================"
+    )
+
+    print(
+        "Bot mulai dalam 3 detik..."
+    )
+
+    time.sleep(3)
+
+    i = 0
+
+    while True:
+
+        emergency_stop_check()
+
+        if stop_terdeteksi():
+
+            print(
+                "🛑 STOP signal detected"
+            )
+
+            break
+
+        i += 1
+
+        print(
+            "\n================================"
+        )
+
+        print(
+            f"📊 MEMPROSES DATA KE-{i}"
+        )
+
+        print(
+            "================================"
+        )
+
+        # ====================================================
+        # AMBIL DATA
+        # ====================================================
+
+        data = (
+            tunggu_data_baru()
+        )
+        # ====================================================
+        # UMUR TIDAK MEMENUHI PERSYARATAN
+        # ====================================================
+
+        if isinstance(data, dict) and data.get("status") == "INVALID_AGE":
+
+            alasan = data["alasan"]
+
+            print(
+                f"🚫 Umur tidak memenuhi persyaratan"
+            )
+
+            print(
+                f"🗑️ DELETE menggunakan alasan {alasan}"
+            )
+
+            if hapus_pelanggan(alasan):
+
+                print("✅ Data berhasil dikirim untuk DELETE")
+                time.sleep(0.5)
+                continue
+
+            print("❌ DELETE gagal. Bot dihentikan.")
+            break
+
+        # ====================================================
+        # DATA GAGAL
+        # ====================================================
+
+        if not data:
+
+            print(
+                "❌ Gagal mengambil data"
+            )
+
+            break
+
+        # ====================================================
+        # PROSES
+        # ====================================================
+
+        hasil = proses_satu_data(
+            data
+        )
+
+
+        # ====================================================
+        # HASIL PROSES DATA
+        # ====================================================
+
+        if hasil == "STOP":
+            break
+
+        # DELETE / ARCHIVE
+        if hasil == "NEXT":
+
+            print("✅ Data dihapus/diarsipkan")
+            print("🔄 Mengambil ulang data teratas")
+
+            time.sleep(0.5)
+            continue
+        # DATA BARU SAJA DIINPUT
+        if hasil == "MOVE_ONLY":
+
+            print("📦 Memindahkan data ke bawah tanpa transaksi")
+
+            if pindahkan_data_ke_bawah():
+                print("🔄 Mengambil data teratas berikutnya")
+                continue
+
+            print("❌ DOWN gagal. Bot dihentikan.")
+            break
+        # TRANSAKSI BERHASIL
+        if hasil == "MOVED":
+
+            print("📦 Transaksi berhasil")
+
+            if pindahkan_data_ke_bawah():
+
+                print("🔄 Mengambil data berikutnya")
+                continue
+
+            print("⚠️ DOWN gagal. Bot berhenti untuk mencegah data terlewat.")
+            break
+
+        # LOGIN / RETRY
+        if hasil in ("LOGIN", "RETRY"):
+
+            print("🔄 Mengulang data yang sama")
+            time.sleep(1)
+            continue
+
+
+    print(
+        "\n================================"
+    )
+
+    print(
+        "✅ BOT SELESAI"
+    )
+
+    print(
+        "================================"
+    )
+
+
+# ============================================================
+# ENTRY POINT
+# ============================================================
+
+if __name__ == "__main__":
+
+    try:
+
+        main()
+
+    except KeyboardInterrupt:
+
+        print(
+            "\n🛑 Program dihentikan "
+            "oleh pengguna"
+        )
+
+    except SystemExit:
+
+        print(
+            "\n🛑 Program dihentikan"
+        )
+
+    except Exception as e:
+
+        print(
+            "\n❌ ERROR FATAL:"
+        )
+
+        print(e)
+
+        raise
