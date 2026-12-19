@@ -1,0 +1,4 @@
+<?php require __DIR__.'/config.php'; require_login(); ?>
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arsip | DataHub</title><link rel="stylesheet" href="assets/style.css"></head><body class="app-body">
+<main class="archive-page"><a class="back-link" href="main.php">← Kembali ke data utama</a><header class="top-header"><div><p class="eyebrow">DATAHUB / RIWAYAT</p><h1>Data Arsip</h1><p class="muted">Data yang telah dipindahkan dari tabel utama.</p></div></header>
+<section class="content-panel"><div class="table-scroll"><table><thead><tr><th>Sumber</th><th>ID</th><th>Nama</th><th>NIK</th><th>Tempat lahir</th><th>Tanggal lahir</th><th>Total Down</th><th>Diarsipkan oleh</th><th>Waktu arsip</th></tr></thead><tbody id="archiveBody"><tr><td colspan="9">Memuat arsip...</td></tr></tbody></table></div></section></main><script src="assets/archive.js"></script></body></html>
